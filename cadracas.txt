@@ -1,0 +1,365 @@
+import java.io.*;
+import java.nio.file.*;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.stream.Collectors;
+
+enum TipoAcao {
+    ENTRADA, SAIDA
+}
+
+class Registro implements Serializable {
+    private static final long serialVersionUID = 1L;
+    private final LocalDateTime timestamp;
+    private final TipoAcao acao;
+
+    public Registro(LocalDateTime timestamp, TipoAcao acao) {
+        this.timestamp = timestamp;
+        this.acao = acao;
+    }
+
+    public LocalDateTime getTimestamp() {
+        return timestamp;
+    }
+
+    public TipoAcao getAcao() {
+        return acao;
+    }
+
+    @Override
+    public String toString() {
+        String timeStr = timestamp.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        return timeStr + " - " + (acao == TipoAcao.ENTRADA ? "Entrada" : "Saída");
+    }
+}
+
+class Aluno implements Serializable {
+    private static final long serialVersionUID = 1L;
+    private String codigo;
+    private String nome;
+    private final LocalDate dataCadastro;
+    private final List<Registro> registros = new ArrayList<>();
+
+    public Aluno(String codigo, String nome) {
+        this.codigo = codigo;
+        this.nome = nome;
+        this.dataCadastro = LocalDate.now();
+    }
+
+    public String getCodigo() { return codigo; }
+    public String getNome() { return nome; }
+    public LocalDate getDataCadastro() { return dataCadastro; }
+    public List<Registro> getRegistros() { return registros; }
+
+    public void setCodigo(String codigo) { this.codigo = codigo; }
+    public void setNome(String nome) { this.nome = nome; }
+
+    public void adicionarRegistro(Registro r) { registros.add(r); }
+
+    public List<Registro> getRegistrosOrdenados() {
+        return registros.stream()
+                .sorted(Comparator.comparing(Registro::getTimestamp))
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public String toString() {
+        return String.format("Código: %s | Nome: %s | Cadastrado em: %s", codigo, nome, dataCadastro);
+    }
+}
+
+public class TurnstileSystem {
+    private static final int CODE_LENGTH = 8;
+    private final Scanner scanner = new Scanner(System.in);
+    private final Map<String, Aluno> alunosPorCodigo = new HashMap<>();
+    private final Map<String, List<Aluno>> alunosPorNome = new HashMap<>();
+    private final Path arquivoAlunos = Paths.get("alunos.dat");
+
+    public static void main(String[] args) {
+        TurnstileSystem sistema = new TurnstileSystem();
+        sistema.load();
+        sistema.run();
+        sistema.save();
+    }
+
+    private void run() {
+        while (true) {
+            System.out.println("\n=== Sistema de Controle de Catraca ===");
+            System.out.println("1. Cadastrar aluno");
+            System.out.println("2. Usar catraca (Registrar entrada)");
+            System.out.println("3. Buscar aluno (por código ou nome)");
+            System.out.println("4. Listar todos os alunos");
+            System.out.println("5. Sair");
+            System.out.print("Escolha uma opção: ");
+
+            String opcao = scanner.nextLine().trim();
+
+            switch (opcao) {
+                case "1": cadastrarAluno(); break;
+                case "2": usarCatraca(); break;
+                case "3": buscarAluno(); break;
+                case "4": listarAlunos(); break;
+                case "5": System.out.println("Saindo..."); return;
+                default: System.out.println("Opção inválida, tente novamente.");
+            }
+        }
+    }
+
+    // --- Cadastro ---
+
+    private void cadastrarAluno() {
+        System.out.print("Nome do aluno: ");
+        String nome = scanner.nextLine().trim();
+        if (nome.isEmpty()) {
+            System.out.println("Nome não pode ser vazio.");
+            return;
+        }
+
+        System.out.print("Código de " + CODE_LENGTH + " dígitos: ");
+        String codigo = scanner.nextLine().trim();
+        if (!codigo.matches("\\d{" + CODE_LENGTH + "}")) {
+            System.out.println("Código inválido. Deve conter exatamente " + CODE_LENGTH + " dígitos.");
+            return;
+        }
+
+        if (alunosPorCodigo.containsKey(codigo)) {
+            System.out.println("Código já cadastrado para o aluno: " + alunosPorCodigo.get(codigo).getNome());
+            return;
+        }
+
+        Aluno aluno = new Aluno(codigo, nome);
+        alunosPorCodigo.put(codigo, aluno);
+        alunosPorNome.computeIfAbsent(nome.toLowerCase(), k -> new ArrayList<>()).add(aluno);
+        save();
+        System.out.println("Aluno cadastrado com sucesso!");
+    }
+
+    // --- Uso da catraca ---
+
+    private void usarCatraca() {
+        System.out.print("Informe o código do aluno: ");
+        String codigo = scanner.nextLine().trim();
+
+        if (!codigo.matches("\\d{" + CODE_LENGTH + "}")) {
+            System.out.println("Código inválido.");
+            return;
+        }
+
+        Aluno aluno = alunosPorCodigo.get(codigo);
+
+        if (aluno == null) {
+            System.out.println("Aluno não cadastrado hoje. Registrando falta para hoje.");
+            return;
+        }
+
+        LocalDate hoje = LocalDate.now();
+        boolean presenteHoje = aluno.getRegistros().stream()
+                .anyMatch(r -> r.getTimestamp().toLocalDate().equals(hoje));
+
+        aluno.adicionarRegistro(new Registro(LocalDateTime.now(), TipoAcao.ENTRADA));
+
+        if (presenteHoje) {
+            System.out.println("Entrada registrada para o aluno: " + aluno.getNome() + " (Presença já marcada hoje).");
+        } else {
+            System.out.println("Entrada registrada para o aluno: " + aluno.getNome() + " (Presente marcado hoje).");
+        }
+        save();
+    }
+
+    // --- Busca de alunos ---
+
+    private void buscarAluno() {
+        System.out.print("Buscar por (1) Código ou (2) Nome? ");
+        String escolha = scanner.nextLine().trim();
+
+        switch (escolha) {
+            case "1": buscarPorCodigo(); break;
+            case "2": buscarPorNome(); break;
+            default: System.out.println("Opção inválida."); break;
+        }
+    }
+
+    private void buscarPorCodigo() {
+        System.out.print("Informe o código: ");
+        String codigo = scanner.nextLine().trim();
+        Aluno aluno = alunosPorCodigo.get(codigo);
+        if (aluno == null) {
+            System.out.println("Aluno não encontrado.");
+            return;
+        }
+        gerenciarAluno(aluno);
+    }
+
+    private void buscarPorNome() {
+        System.out.print("Informe o nome: ");
+        String nomeBusca = scanner.nextLine().trim().toLowerCase();
+
+        List<Aluno> encontrados = alunosPorNome.getOrDefault(nomeBusca, Collections.emptyList());
+
+        if (encontrados.isEmpty()) {
+            System.out.println("Nenhum aluno encontrado com esse nome.");
+            return;
+        }
+
+        if (encontrados.size() == 1) {
+            gerenciarAluno(encontrados.get(0));
+            return;
+        }
+
+        System.out.println("Múltiplos alunos encontrados com esse nome:");
+        for (int i = 0; i < encontrados.size(); i++) {
+            Aluno a = encontrados.get(i);
+            System.out.printf("%d) Código: %s | Nome: %s | Cadastrado: %s\n",
+                    i + 1, a.getCodigo(), a.getNome(), a.getDataCadastro());
+        }
+
+        System.out.print("Escolha o número do aluno para gerenciar: ");
+        try {
+            int escolha = Integer.parseInt(scanner.nextLine().trim());
+            if (escolha < 1 || escolha > encontrados.size()) {
+                System.out.println("Opção inválida.");
+                return;
+            }
+            gerenciarAluno(encontrados.get(escolha - 1));
+        } catch (NumberFormatException e) {
+            System.out.println("Entrada inválida.");
+        }
+    }
+
+    // --- Gerenciamento de aluno selecionado ---
+
+    private void gerenciarAluno(Aluno aluno) {
+        while (true) {
+            System.out.println("\n=== Gerenciando aluno ===");
+            System.out.println(aluno);
+            System.out.println("1. Ver registros de entrada/saída");
+            System.out.println("2. Alterar dados do aluno");
+            System.out.println("3. Excluir aluno");
+            System.out.println("4. Voltar");
+
+            System.out.print("Escolha uma opção: ");
+            String opcao = scanner.nextLine().trim();
+
+            switch (opcao) {
+                case "1":
+                    mostrarRegistros(aluno);
+                    break;
+                case "2":
+                    alterarAluno(aluno);
+                    break;
+                case "3":
+                    excluirAluno(aluno);
+                    return;
+                case "4":
+                    return;
+                default:
+                    System.out.println("Opção inválida, tente novamente.");
+            }
+        }
+    }
+
+    private void mostrarRegistros(Aluno aluno) {
+        List<Registro> ordenados = aluno.getRegistrosOrdenados();
+
+        if (ordenados.isEmpty()) {
+            System.out.println("Nenhum registro para este aluno.");
+            return;
+        }
+
+        Registro primeiro = ordenados.get(0);
+        Registro ultimo = ordenados.get(ordenados.size() - 1);
+
+        System.out.println("\n--- Registros ---");
+        System.out.println("Primeiro registro: " + primeiro);
+        System.out.println("Último registro: " + ultimo);
+        System.out.println("Todos os registros:");
+        ordenados.forEach(System.out::println);
+    }
+
+    private void alterarAluno(Aluno aluno) {
+        System.out.print("Novo nome (ou enter para manter '" + aluno.getNome() + "'): ");
+        String novoNome = scanner.nextLine().trim();
+
+        if (!novoNome.isEmpty() && !novoNome.equalsIgnoreCase(aluno.getNome())) {
+            // Atualiza mapa porNome
+            alunosPorNome.get(aluno.getNome().toLowerCase()).remove(aluno);
+            aluno.setNome(novoNome);
+            alunosPorNome.computeIfAbsent(novoNome.toLowerCase(), k -> new ArrayList<>()).add(aluno);
+            System.out.println("Nome atualizado.");
+        }
+
+        System.out.print("Novo código (" + CODE_LENGTH + " dígitos) (ou enter para manter '" + aluno.getCodigo() + "'): ");
+        String novoCodigo = scanner.nextLine().trim();
+
+        if (!novoCodigo.isEmpty()) {
+            if (!novoCodigo.matches("\\d{" + CODE_LENGTH + "}")) {
+                System.out.println("Código inválido, alteração cancelada.");
+            } else if (alunosPorCodigo.containsKey(novoCodigo) && !novoCodigo.equals(aluno.getCodigo())) {
+                System.out.println("Código já em uso, alteração cancelada.");
+            } else {
+                alunosPorCodigo.remove(aluno.getCodigo());
+                aluno.setCodigo(novoCodigo);
+                alunosPorCodigo.put(novoCodigo, aluno);
+                System.out.println("Código atualizado.");
+            }
+        }
+        save();
+    }
+
+    private void excluirAluno(Aluno aluno) {
+        alunosPorCodigo.remove(aluno.getCodigo());
+        List<Aluno> listaNome = alunosPorNome.get(aluno.getNome().toLowerCase());
+        if (listaNome != null) {
+            listaNome.remove(aluno);
+            if (listaNome.isEmpty()) {
+                alunosPorNome.remove(aluno.getNome().toLowerCase());
+            }
+        }
+        save();
+        System.out.println("Aluno excluído.");
+    }
+
+    // --- Listagem completa ---
+
+    private void listarAlunos() {
+        if (alunosPorCodigo.isEmpty()) {
+            System.out.println("Nenhum aluno cadastrado.");
+            return;
+        }
+        System.out.println("=== Lista de alunos cadastrados ===");
+        alunosPorCodigo.values().stream()
+                .sorted(Comparator.comparing(Aluno::getNome))
+                .forEach(a -> System.out.println(a));
+    }
+
+    // --- Persistência ---
+
+    @SuppressWarnings("unchecked")
+    private void load() {
+        if (!Files.exists(arquivoAlunos)) {
+            return;
+        }
+        try (ObjectInputStream ois = new ObjectInputStream(Files.newInputStream(arquivoAlunos))) {
+            List<Aluno> lista = (List<Aluno>) ois.readObject();
+            alunosPorCodigo.clear();
+            alunosPorNome.clear();
+
+            for (Aluno a : lista) {
+                alunosPorCodigo.put(a.getCodigo(), a);
+                alunosPorNome.computeIfAbsent(a.getNome().toLowerCase(), k -> new ArrayList<>()).add(a);
+            }
+        } catch (IOException | ClassNotFoundException e) {
+            System.err.println("Erro ao carregar alunos: " + e.getMessage());
+        }
+    }
+
+    private void save() {
+        try (ObjectOutputStream oos = new ObjectOutputStream(Files.newOutputStream(arquivoAlunos))) {
+            List<Aluno> lista = new ArrayList<>(alunosPorCodigo.values());
+            oos.writeObject(lista);
+        } catch (IOException e) {
+            System.err.println("Erro ao salvar alunos: " + e.getMessage());
+        }
+    }
+}
